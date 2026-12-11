@@ -93,7 +93,7 @@ Couper l'accès Internet entrant/sortant du serveur au pare-feu (garder un accè
 .\Export-NemesIISForensics.ps1 -OutputPath E:\IR
 .\Export-NemesIISForensics.ps1 -OutputPath E:\IR -Since 2026-11-15 -IncludeCredentialHives
 ```
-Le script **ne modifie pas le système** (il lit et copie uniquement). Durée : 5 à 30 minutes selon la taille des journaux. Il produit un dossier `IR-<machine>-<date>` + une archive `.zip` et son empreinte SHA256 (**à noter dans le ticket**).
+Le script **ne modifie pas le système** (il lit et copie uniquement). Durée : 5 à 30 minutes selon la taille des journaux. Il produit un dossier `IR-<machine>-<date>` (sous `C:\IR-Collecte` par défaut), **lisible uniquement par les Administrateurs et SYSTEM** — il contient des secrets (clés machineKey, ruches) que l'identité du pool IIS, donc l'attaquant, ne doit pas pouvoir lire. Dedans : `collecte\`, une archive `.zip` et son empreinte SHA256 (**à noter dans le ticket**).
 
 | Dossier | Ce qu'il contient | À quoi ça sert |
 |---|---|---|

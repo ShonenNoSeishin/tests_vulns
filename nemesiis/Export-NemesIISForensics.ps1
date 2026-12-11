@@ -22,7 +22,8 @@
   .\Export-NemesIISForensics.ps1 -NoFileCopy               # inventaire + hash, sans copier les fichiers suspects
 
   -OutputPath : idealement un disque/partage EXTERNE au serveur (cle USB, partage de l'equipe IR),
-                jamais la racine web. Defaut : C:\IR-<machine>-<date>.
+                jamais la racine web. Defaut : C:\IR-Collecte. Le script y cree IR-<machine>-<date>\
+                avec des droits restreints a Administrateurs + SYSTEM (collecte\ + archive .zip).
   -Since      : debut de la fenetre d'analyse (defaut 2026-12-01, la faille est publique depuis le
                 08/12/2026 et exploitee depuis le 09/12/2026). Les journaux d'evenements sont
                 exportes EN ENTIER quoi qu'il arrive ; -Since sert aux filtres/resumes et a la
@@ -45,13 +46,32 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $Start = Get-Date
 $Host_ = $env:COMPUTERNAME
-if (-not $OutputPath) { $OutputPath = "$env:SystemDrive\IR-$Host_-$($Start.ToString('yyyyMMdd-HHmmss'))" }
-else { $OutputPath = Join-Path $OutputPath "IR-$Host_-$($Start.ToString('yyyyMMdd-HHmmss'))" }
+if (-not $OutputPath) { $OutputPath = "$env:SystemDrive\IR-Collecte" }
+# Dossier racine protege (Administrateurs + SYSTEM uniquement) : il contiendra ruches, web.config avec
+# machineKey, eventuellement SAM/SECURITY -- jamais lisible par l'identite du pool IIS (= l'attaquant).
+$IrRoot = Join-Path $OutputPath "IR-$Host_-$($Start.ToString('yyyyMMdd-HHmmss'))"
+$OutputPath = Join-Path $IrRoot 'collecte'
 
 if ($env:OS -ne 'Windows_NT') { Write-Host "[ERREUR] script reserve a Windows (collecte IIS/.NET Framework)."; exit 1 }
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $IsAdmin) { Write-Host "[ERREUR] lancer PowerShell en tant qu'administrateur (journaux Security, ruches, modules de processus)."; exit 1 }
 
+$null = New-Item -ItemType Directory -Force -Path $IrRoot
+try {
+  $acl = New-Object System.Security.AccessControl.DirectorySecurity
+  $acl.SetAccessRuleProtection($true, $false)   # coupe l'heritage (ex. BUILTIN\Users en lecture a la racine de C:)
+  foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {   # Administrateurs, SYSTEM (SID : independant de la langue)
+    $id = New-Object System.Security.Principal.SecurityIdentifier($sid)
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+  }
+  Set-Acl -LiteralPath $IrRoot -AclObject $acl -ErrorAction Stop
+} catch {
+  if ($IrRoot -like "$env:SystemDrive\*") {
+    Write-Host "[ERREUR] impossible de restreindre les droits de $IrRoot ($($_.Exception.Message)) -- collecte annulee pour ne pas exposer de secrets sur le serveur."
+    exit 1
+  }
+  Write-Host "[ATTENTION] droits non restreints sur $IrRoot (support sans ACL, ex. cle FAT32/exFAT) : garder ce support sous controle et le retirer du serveur des la fin."
+}
 $null = New-Item -ItemType Directory -Force -Path $OutputPath
 $Dirs = 'evtx','events','iis','iis\logs','aspnet','web','persistence','accounts','processes','network','defender','drivers','files','files\copies','registry','users','system'
 foreach ($d in $Dirs) { $null = New-Item -ItemType Directory -Force -Path (Join-Path $OutputPath $d) }
@@ -601,7 +621,7 @@ $manifest = Get-ChildItem $OutputPath -Recurse -File | Where-Object { $_.Name -n
   [pscustomobject]@{ File=$_.FullName.Substring($OutputPath.Length + 1); Size=$_.Length; Sha256=(Get-Sha256 $_.FullName) } }
 $manifest | Export-Csv (Out 'MANIFEST-SHA256.csv') -NoTypeInformation -Encoding UTF8
 
-$zip = "$OutputPath.zip"
+$zip = Join-Path $IrRoot "IR-$Host_-$($Start.ToString('yyyyMMdd-HHmmss')).zip"   # dans le dossier protege
 try {
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   [System.IO.Compression.ZipFile]::CreateFromDirectory($OutputPath, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
