@@ -1,0 +1,93 @@
+id: nemesiis
+title: "NemesIIS — exécution de code à distance sans authentification dans ASP.NET (.NET Framework / IIS)"
+cves: [CVE-2026-142748, CVE-2026-145705]
+severity: critical
+published: 2026-12-08
+updated: 2026-12-11
+exploited: true
+kev: true
+summary: >-
+  Injection de code dans la compilation dynamique d'ASP.NET (.NET Framework 3.5 et 4.6.2 à 4.8.1) : une seule requête HTTP forgée,
+  sans authentification, fait exécuter du code dans w3wp.exe sur tout serveur IIS avec ASP.NET (Exchange, SharePoint, WSUS, RD Web
+  et sites ASP.NET classiques). CVSS 9.8, exploitée massivement depuis le 09/12/2026 (Microsoft "Exploited: Yes", KEV CISA du 09/12,
+  usage rançongiciel connu). Corrigé le 08/12/2026 par les mises à jour .NET Framework de décembre + redémarrage. Windows Server
+  2012/2012 R2 : aucun correctif. Corriger en même temps CVE-2026-145705 "IIS2Bleed" (HTTP.sys) via la mise à jour cumulative Windows.
+  Machine attaquée : lancer Export-NemesIISForensics.ps1 AVANT tout nettoyage.
+affects:
+  - ".NET Framework 3.5, 4.6.2, 4.7, 4.7.1, 4.7.2, 4.8, 4.8.1 (ASP.NET avec compilation à la volée, via IIS)"
+  - "Windows Server 2016, 2019, 2022, 2025 sans les mises à jour .NET de décembre 2026"
+  - "Windows Server 2012 / 2012 R2 (aucun correctif publié)"
+  - "Windows 10 / 11 avec IIS + ASP.NET"
+tags: [windows, iis, aspnet, dotnet, exchange, sharepoint, wsus, rce, kev, forensics]
+concerned:
+  - "IIS installé avec ASP.NET (.NET Framework 3.5 ou 4.x) et System.Web.dll antérieur aux versions corrigées du 08/12/2026."
+  - "Windows Server 2012 / 2012 R2 avec IIS + ASP.NET : vulnérable sans correctif possible."
+  - "Serveur corrigé mais exposé sur Internet entre le 08/12/2026 et la date du correctif : rechercher une compromission et regénérer les machineKey."
+not_concerned:
+  - "Applications .NET 5+ / .NET Core / ASP.NET Core uniquement (Kestrel) : non affectées selon Microsoft."
+  - "Serveurs Linux (y compris Mono), équipements réseau, hyperviseur Proxmox lui-même."
+impact:
+  - {product: "Proxmox VE", status: "not_impacted", note: "L'hyperviseur n'utilise pas .NET Framework ; vérifier les VM Windows hébergées individuellement"}
+  - {product: "Docker", status: "to_check", note: "Uniquement les conteneurs Windows basés sur dotnet/framework/aspnet"}
+  - {product: "LXC", status: "not_impacted", note: "Conteneurs Linux uniquement"}
+  - {product: "Veeam", status: "to_check", note: "Veeam Backup Enterprise Manager repose sur IIS + ASP.NET : impacté s'il est installé"}
+  - {product: "Nakivo", status: "not_impacted", note: "Java/Tomcat, pas ASP.NET"}
+  - {product: "3CX", status: "to_check", note: "3CX v20 (Debian) non concerné ; anciennes installations 3CX sous Windows pouvaient utiliser IIS"}
+  - {product: "Elastix", status: "not_impacted"}
+  - {product: "Andrisoft WANGuard", status: "not_impacted"}
+  - {product: "Datalust Seq", status: "to_check", note: ".NET moderne (non affecté par NemesIIS) mais écoute via HTTP.sys sous Windows : concerné par IIS2Bleed (CVE-2026-145705)"}
+  - {product: "LibreNMS", status: "not_impacted"}
+  - {product: "Observium", status: "not_impacted"}
+  - {product: "Debian", status: "not_impacted", note: "Non visé par l'avis Microsoft"}
+  - {product: "Ubuntu", status: "not_impacted", note: "Non visé par l'avis Microsoft"}
+  - {product: "Windows Server 2012 / 2012 R2", status: "impacted", note: "Aucun correctif publié : isoler, mitiger, escalader"}
+  - {product: "Windows Server 2016", status: "impacted", note: "KB5134786 ou KB5137295 + redémarrage"}
+  - {product: "Windows Server 2019", status: "impacted", note: "KB5137290 ou KB5137289 + CU KB5134640 + redémarrage"}
+  - {product: "Windows Server 2022", status: "impacted", note: "KB5137287 ou KB5137284 + CU KB5133464 + redémarrage"}
+  - {product: "Windows Server 2025", status: "impacted", note: "KB5137282 + CU KB5134635 + redémarrage"}
+  - {product: "SMB (Samba, Debian)", status: "not_impacted"}
+  - {product: "SFTP (Debian)", status: "not_impacted"}
+  - {product: "Cisco", status: "not_impacted"}
+  - {product: "Ubiquiti", status: "not_impacted"}
+  - {product: "HP/Aruba", status: "not_impacted"}
+  - {product: "FortiGate", status: "not_impacted", note: "Signature IPS disponible pour protéger les IIS situés derrière"}
+  - {product: "FortiAnalyzer", status: "not_impacted"}
+  - {product: "FortiManager", status: "not_impacted"}
+  - {product: "Sophos", status: "not_impacted"}
+  - {product: "nginx", status: "not_impacted", note: "En reverse-proxy devant IIS, ne protège pas"}
+  - {product: "Certbot", status: "not_impacted"}
+  - {product: "Odoo (self-hosted)", status: "not_impacted"}
+  - {product: "Nextcloud", status: "not_impacted"}
+  - {product: "JumpCloud", status: "not_impacted"}
+  - {product: "Python", status: "not_impacted"}
+  - {product: "Django", status: "not_impacted"}
+  - {product: "React", status: "not_impacted"}
+  - {product: "PHP", status: "not_impacted", note: "PHP sous IIS n'est pas ASP.NET, mais le serveur IIS reste vulnérable si ASP.NET est installé"}
+  - {product: "MikroTik", status: "not_impacted"}
+  - {product: "Ceph", status: "not_impacted"}
+  - {product: "QEMU-KVM", status: "not_impacted"}
+tests:
+  - {os: windows, label: "Windows Server / IIS — détection (correctif, exposition, indices d'attaque)", file: Test-NemesIIS.ps1, run: ".\\Test-NemesIIS.ps1", note: "PowerShell administrateur. Lecture seule. Option -Since AAAA-MM-JJ pour élargir la recherche d'indices."}
+  - {os: windows, label: "Machine compromise — export forensique complet (AVANT nettoyage)", file: Export-NemesIISForensics.ps1, run: ".\\Export-NemesIISForensics.ps1 -OutputPath E:\\IR", note: "PowerShell administrateur. Ne modifie pas le système : journaux complets, IIS, DLL compilées, comptes, persistance, pilotes, DLL injectées, réseau. Lire 00-RESUME.txt en premier."}
+results:
+  - {status: "INDICE DE COMPROMISSION", meaning: "Trace d'attaque connue trouvée (webshell, tâche, compte svc_iis*, exclusion Defender, requête d'exploitation dans les journaux IIS, enfant suspect de w3wp).", action: "Ne rien nettoyer. Isoler, lancer Export-NemesIISForensics.ps1, escalader à l'équipe sécu (README, section Machine compromise)."}
+  - {status: "VULNÉRABLE", meaning: ".NET Framework non corrigé, ou Windows Server 2012/2012 R2 (aucun correctif).", action: "Installer les mises à jour de décembre 2026 et redémarrer ; 2012 : isoler et escalader."}
+  - {status: "À VÉRIFIER", meaning: "KB installé mais redémarrage en attente, ou version non reconnue.", action: "Redémarrer puis relancer le script."}
+  - {status: "CORRIGÉ", meaning: "Version corrigée active (fichier + redémarrage).", action: "Si le serveur était exposé avant le correctif : regénérer les machineKey."}
+  - {status: "NON CONCERNÉ", meaning: "Pas d'ASP.NET .NET Framework sur la machine.", action: "Rien."}
+fix:
+  - {for: "Étape 1 -- Server 2016/2019/2022/2025 (action L1) : installer les mises à jour de décembre 2026", command: "Windows Update -> installer la mise à jour .NET Framework ET la mise à jour cumulative Windows de décembre 2026 (KB : voir tableau du README, ex. Server 2022 : KB5137287/KB5137284 + KB5133464)."}
+  - {for: "Étape 2 -- OBLIGATOIRE : redémarrer", command: "Restart-Computer   # sans redémarrage, w3wp.exe garde l'ancien code : rien n'est corrigé. Derrière un répartiteur de charge : chaque nœud."}
+  - {for: "Étape 3 -- OBLIGATOIRE : vérifier", command: ".\\Test-NemesIIS.ps1   # doit afficher [CORRIGÉ] et aucun [INDICE DE COMPROMISSION]. Un KB 'installé' sans redémarrage donne [À VÉRIFIER]."}
+  - {for: "Étape 4 -- serveur exposé sur Internet avant le correctif : regénérer les clés", command: "Gestionnaire IIS -> chaque site -> Clé d'ordinateur (Machine Key) -> Générer les clés -> Appliquer, puis iisreset. Faire aussi tourner les mots de passe des chaînes de connexion et des comptes de pool."}
+  - {for: "Windows Server 2012 / 2012 R2 -- AUCUN correctif : à escalader équipe sécu/infra", command: "Retirer l'exposition Internet du site IIS (pare-feu / VPN). Si IIS est inutile : Stop-Service W3SVC; Set-Service W3SVC -StartupType Disabled. Mitigation temporaire à tester : ajouter <AppContextSwitchOverrides value=\"Switch.System.IO.UseLegacyPathHandling=false\" /> dans <runtime> de %windir%\\Microsoft.NET\\Framework64\\v4.0.30319\\Aspnet.config puis iisreset. Planifier la migration."}
+  - {for: "Machine compromise -- AVANT tout nettoyage", command: ".\\Export-NemesIISForensics.ps1 -OutputPath E:\\IR   # puis copier l'archive hors du serveur, noter son SHA256, et suivre la procédure 'Machine compromise' du README (décision nettoyer / reconstruire par l'équipe sécu)."}
+fixed_versions: "System.Web.dll : 4.7.4152.0 (4.6.2-4.7.2), 4.8.4813.0 (4.8), 4.8.9366.0 (4.8.1), 2.0.50727.8990/9077/9192 (3.5 selon l'OS). Mises à jour .NET Framework du 08/12/2026. Windows Server 2012/2012 R2 : aucun correctif."
+docs: [README.md]
+references:
+  - {title: "Microsoft — CVE-2026-142748", url: "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748"}
+  - {title: "Microsoft — CVE-2026-145705 (IIS2Bleed)", url: "https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705"}
+  - {title: "CISA — Known Exploited Vulnerabilities Catalog", url: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"}
+  - {title: "FortiGuard Outbreak Alert — NemesIIS", url: "https://fortiguard.fortinet.com/outbreak-alert/nemesiis"}
+  - {title: "Huntress — exploitation et indices de compromission", url: "https://www.huntress.com/blog/nemesiis-exploitation-iis-aspnet"}
+  - {title: "Cisco Talos — NemesIIS et IIS2Bleed", url: "https://blog.talosintelligence.com/cve-2026-142748-nemesiis-exploitation"}
