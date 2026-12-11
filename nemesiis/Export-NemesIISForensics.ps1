@@ -109,7 +109,8 @@ $Errors  = 0
 function Log($m) { $l = "[$((Get-Date).ToString('HH:mm:ss'))] $m"; Write-Host $l; Add-Content -LiteralPath (Join-Path $OutputPath 'collecte.log') -Value $l -Encoding UTF8 }
 function Flag($cat, $m) { $Summary.Add("[$cat] $m"); Log "  ! $cat : $m" }
 function Out($rel) { Join-Path $OutputPath $rel }
-function Save-Csv($obj, $rel) { try { $obj | Export-Csv -LiteralPath (Out $rel) -NoTypeInformation -Encoding UTF8 } catch { $script:Errors++; Log "  erreur export $rel : $($_.Exception.Message)" } }
+function ConvertTo-SafeCsv { process { $o = [ordered]@{}; foreach ($p in $_.PSObject.Properties) { $v = $p.Value; if ($v -is [string] -and $v -match '^[=+\-@\t\r]') { $v = "'" + $v }; $o[$p.Name] = $v }; [pscustomobject]$o } }   # texte venant des journaux : pas de formule Excel
+function Save-Csv($obj, $rel) { try { $obj | ConvertTo-SafeCsv | Export-Csv -LiteralPath (Out $rel) -NoTypeInformation -Encoding UTF8 } catch { $script:Errors++; Log "  erreur export $rel : $($_.Exception.Message)" } }
 function Run-Step($name, [scriptblock]$sb) {
   Log "== $name"
   try { & $sb } catch { $script:Errors++; Log "  ERREUR dans '$name' : $($_.Exception.Message)" }
@@ -334,7 +335,7 @@ Run-Step "4. IIS : configuration, sites, modules, journaux" {
   # Recherche des motifs NemesIIS dans les journaux copies (indicateurs publics de detection)
   $hits = Get-ChildItem (Out 'iis\logs') -Recurse -File | Select-String -Pattern 'WinSxS','%E2%80%9C','%E2%80%9D','%E2%80%A8','%E2%80%A9','aspnet_webadmin','NEMESIIS','/o_[A-Za-z0-9]{6}\.txt','/_vti_[0-9a-f]{6}\.aspx','\(S\([^)]*\)\)' -ErrorAction SilentlyContinue
   if ($hits) {
-    $hits | Select-Object Path, LineNumber, Line | Export-Csv (Out 'iis\requetes-suspectes.csv') -NoTypeInformation -Encoding UTF8
+    $hits | Select-Object Path, LineNumber, Line | ConvertTo-SafeCsv | Export-Csv (Out 'iis\requetes-suspectes.csv') -NoTypeInformation -Encoding UTF8
     $ips = $hits | ForEach-Object { ($_.Line -split ' ') } | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$|^[0-9a-f:]{6,}$' } | Group-Object | Sort-Object Count -Descending | Select-Object -First 30
     $first = ($hits | ForEach-Object { if ($_.Line -match '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { $Matches[1] } } | Sort-Object | Select-Object -First 1)
     Flag 'IIS' "$($hits.Count) requete(s) correspondant aux motifs NemesIIS -- premiere : $first (UTC) -- detail iis\requetes-suspectes.csv"
@@ -487,11 +488,11 @@ Run-Step "8. Persistance : taches, services, Run, WMI, BITS, IFEO, LSA, Winlogon
   # WMI (abonnements permanents)
   foreach ($cls in '__EventFilter','__EventConsumer','__FilterToConsumerBinding') {
     $o = Get-CimInstance -Namespace root\subscription -ClassName $cls -ErrorAction SilentlyContinue
-    if ($o) { $o | Select-Object * -ExcludeProperty Cim* | Export-Csv (Out "persistence\wmi-$cls.csv") -NoTypeInformation -Encoding UTF8 }
+    if ($o) { $o | Select-Object * -ExcludeProperty Cim* | ConvertTo-SafeCsv | Export-Csv (Out "persistence\wmi-$cls.csv") -NoTypeInformation -Encoding UTF8 }
     if ($cls -eq '__EventConsumer') { $o | Where-Object { $_.Name -ne 'SCM Event Log Consumer' } | ForEach-Object { Flag 'WMI' "consommateur WMI permanent : $($_.Name) ($($_.CimClass.CimClassName)) $($_.CommandLineTemplate)$($_.ScriptText)" } }
   }
   # BITS
-  if (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue) { Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Select-Object DisplayName, JobState, OwnerAccount, CreationTime, @{n='Files';e={($_.FileList | ForEach-Object { "$($_.RemoteName) -> $($_.LocalName)" }) -join ' ; '}} | Export-Csv (Out 'persistence\bits.csv') -NoTypeInformation -Encoding UTF8 }
+  if (Get-Command Get-BitsTransfer -ErrorAction SilentlyContinue) { Get-BitsTransfer -AllUsers -ErrorAction SilentlyContinue | Select-Object DisplayName, JobState, OwnerAccount, CreationTime, @{n='Files';e={($_.FileList | ForEach-Object { "$($_.RemoteName) -> $($_.LocalName)" }) -join ' ; '}} | ConvertTo-SafeCsv | Export-Csv (Out 'persistence\bits.csv') -NoTypeInformation -Encoding UTF8 }
   # netsh portproxy (pivot) et hosts
   & netsh.exe interface portproxy show all > (Out 'persistence\netsh-portproxy.txt') 2>&1
   if ((Get-Content (Out 'persistence\netsh-portproxy.txt') -Raw) -match '\d+\.\d+\.\d+\.\d+') { Flag 'PIVOT' "redirections netsh portproxy configurees (voir persistence\netsh-portproxy.txt)" }
@@ -561,7 +562,7 @@ Run-Step "11. Reseau : connexions, DNS, pare-feu, partages" {
   Get-NetUDPEndpoint -ErrorAction SilentlyContinue | Select-Object LocalAddress, LocalPort, OwningProcess, @{n='Process';e={$procName[[int]$_.OwningProcess]}} | Export-Csv (Out 'network\udp.csv') -NoTypeInformation -Encoding UTF8
   Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $procName[[int]$_.OwningProcess] -in 'w3wp','powershell','cmd','rundll32','regsvr32','pythonw','python','mshta','WerFault' -and $_.RemoteAddress -notmatch '^(127\.|::1|0\.0\.0\.0)' } |
     ForEach-Object { Flag 'RESEAU' "connexion sortante etablie par $($procName[[int]$_.OwningProcess]) (PID $($_.OwningProcess)) vers $($_.RemoteAddress):$($_.RemotePort)" }
-  Get-DnsClientCache -ErrorAction SilentlyContinue | Select-Object Entry, Name, Data, TimeToLive | Export-Csv (Out 'network\cache-dns.csv') -NoTypeInformation -Encoding UTF8
+  Get-DnsClientCache -ErrorAction SilentlyContinue | Select-Object Entry, Name, Data, TimeToLive | ConvertTo-SafeCsv | Export-Csv (Out 'network\cache-dns.csv') -NoTypeInformation -Encoding UTF8
   & ipconfig.exe /all > (Out 'network\ipconfig.txt') 2>&1
   & route.exe print > (Out 'network\routes.txt') 2>&1
   & arp.exe -a > (Out 'network\arp.txt') 2>&1

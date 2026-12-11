@@ -60,6 +60,7 @@ $base   = Join-Path $outDir "Rapport-$srv-$stamp"
 $F      = New-Object System.Collections.Generic.List[object]          # constats
 $T      = [ordered]@{}                                                 # tableaux pour le HTML
 function Add-F([string]$Sev, [string]$Sec, [string]$Txt) { $F.Add([pscustomobject]@{ Niveau = $Sev; Section = $Sec; Constat = $Txt }) }
+function ConvertTo-SafeCsv { process { $o = [ordered]@{}; foreach ($p in $_.PSObject.Properties) { $v = $p.Value; if ($v -is [string] -and $v -match '^[=+\-@\t\r]') { $v = "'" + $v }; $o[$p.Name] = $v }; [pscustomobject]$o } }   # texte venant des journaux : pas de formule Excel
 function Step([string]$t) { Write-Host "  ... $t" -ForegroundColor DarkGray }
 function ToLocal($d, $t) { try { ([datetime]::SpecifyKind([datetime]"$d $t", 'Utc')).ToLocalTime() } catch { $null } }
 # Copie d'un .config avec les secrets masqués (machineKey, mots de passe)
@@ -185,7 +186,7 @@ $okKeys  = @($attacks | Where-Object { $_.Code -eq '200' -and $_.Type -eq 'VOL D
 $cmds    = @($attacks | Where-Object { $_.Code -in '200','500' -and $_.Type -eq 'COMMANDE' })
 $failed  = @($attacks | Where-Object { $_.Code -eq '500' -and $_.Type -ne 'COMMANDE' })
 if ($attacks.Count) {
-    $attacks | Export-Csv "$base-attaques.csv" -NoTypeInformation -Encoding UTF8
+    $attacks | ConvertTo-SafeCsv | Export-Csv "$base-attaques.csv" -NoTypeInformation -Encoding UTF8
     $T['Attaques par IP'] = @($attacks | Group-Object IP | Sort-Object Count -Descending | ForEach-Object {
         $g = $_.Group; [pscustomobject]@{ IP = $_.Name; Requetes = $_.Count; Reussies = @($g | Where-Object Code -eq '200').Count
             Commandes = @($g | Where-Object Type -eq 'COMMANDE').Count; 'Vol de clés' = @($g | Where-Object { $_.Type -eq 'VOL DE CLÉS' -and $_.Code -eq '200' }).Count
