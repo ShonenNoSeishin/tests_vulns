@@ -64,35 +64,47 @@ if (-not (Test-Path -LiteralPath $ParentDir)) { $null = New-Item -ItemType Direc
 if ((Get-Item -LiteralPath $ParentDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
   Write-Host "[ERREUR] $ParentDir est un lien (jonction/symlink) : collecte annulee. Choisir un autre -OutputPath."; exit 1
 }
-try { $null = New-Item -ItemType Directory -Path $IrRoot -ErrorAction Stop }   # sans -Force : echoue si le dossier existait deja
-catch { Write-Host "[ERREUR] impossible de creer $IrRoot (existe deja ?) : collecte annulee."; exit 1 }
+# Creation ATOMIQUE du dossier avec ses droits restreints (aucun instant ou il herite des droits de C:\,
+# ou "Utilisateurs authentifies" peut modifier les sous-dossiers -- sinon un attaquant pourrait y glisser une jonction).
+$acl = New-Object System.Security.AccessControl.DirectorySecurity
+$acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {   # Administrateurs, SYSTEM (SID : independant de la langue)
+  $id = New-Object System.Security.Principal.SecurityIdentifier($sid)
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+}
+if (Test-Path -LiteralPath $IrRoot) { Write-Host "[ERREUR] $IrRoot existe deja : collecte annulee."; exit 1 }
+$AclOk = $false
 try {
-  $acl = New-Object System.Security.AccessControl.DirectorySecurity
-  $acl.SetAccessRuleProtection($true, $false)   # coupe l'heritage (ex. BUILTIN\Users en lecture a la racine de C:)
-  foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {   # Administrateurs, SYSTEM (SID : independant de la langue)
-    $id = New-Object System.Security.Principal.SecurityIdentifier($sid)
-    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
-  }
-  Set-Acl -LiteralPath $IrRoot -AclObject $acl -ErrorAction Stop
-  $AclOk = $true
-} catch {
+  $di = New-Object System.IO.DirectoryInfo($IrRoot)
+  if ($PSVersionTable.PSEdition -eq 'Core') { [System.IO.FileSystemAclExtensions]::Create($di, $acl) } else { $di.Create($acl) }
+  $AclOk = [bool](Get-Acl -LiteralPath $IrRoot -ErrorAction Stop).AreAccessRulesProtected
+} catch {}
+if (-not (Test-Path -LiteralPath $IrRoot)) { Write-Host "[ERREUR] impossible de creer $IrRoot : collecte annulee."; exit 1 }
+if (-not $AclOk) {
   if ($IrRoot -like "$env:SystemDrive\*") {
-    Write-Host "[ERREUR] impossible de restreindre les droits de $IrRoot ($($_.Exception.Message)) -- collecte annulee pour ne pas exposer de secrets sur le serveur."
+    Write-Host "[ERREUR] impossible de creer $IrRoot avec des droits restreints -- collecte annulee pour ne pas exposer de secrets sur le serveur."
     exit 1
   }
-  $AclOk = $false
   Write-Host "[ATTENTION] droits non restreints sur $IrRoot (support sans ACL, ex. cle FAT32/exFAT) : garder ce support sous controle et le retirer du serveur des la fin."
 }
-# Controle apres coup : pas un lien, et proprietaire = Administrateurs, SYSTEM ou le compte qui lance le script
-$irItem = Get-Item -LiteralPath $IrRoot -Force
-$owner = if ($AclOk) { (Get-Acl -LiteralPath $IrRoot).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } else { $null }
+# Verification d'un dossier : pas un lien, proprietaire = Administrateurs, SYSTEM ou le compte qui lance le script
 $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-if (($irItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($AclOk -and $owner -notin 'S-1-5-32-544', 'S-1-5-18', $me)) {
-  Write-Host "[ERREUR] $IrRoot : lien ou proprietaire inattendu ($owner) -- collecte annulee."; exit 1
+function Assert-SafeDir($path) {
+  $it = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+  $own = if ($AclOk -and $it) { (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value } else { $null }
+  if (-not $it -or ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($AclOk -and $own -notin 'S-1-5-32-544', 'S-1-5-18', $me)) {
+    Write-Host "[ERREUR] $path : absent, lien ou proprietaire inattendu ($own) -- collecte annulee."; exit 1
+  }
 }
-$null = New-Item -ItemType Directory -Force -Path $OutputPath
+Assert-SafeDir $IrRoot
+# Sous-dossiers : crees SANS -Force (echec si deja presents), puis verifies un par un
+function New-SafeDir($path) {
+  try { $null = New-Item -ItemType Directory -Path $path -ErrorAction Stop } catch { Write-Host "[ERREUR] $path existait deja ou creation impossible -- collecte annulee."; exit 1 }
+  Assert-SafeDir $path
+}
+New-SafeDir $OutputPath
 $Dirs = 'evtx','events','iis','iis\logs','aspnet','web','persistence','accounts','processes','network','defender','drivers','files','files\copies','registry','users','system'
-foreach ($d in $Dirs) { $null = New-Item -ItemType Directory -Force -Path (Join-Path $OutputPath $d) }
+foreach ($d in $Dirs) { New-SafeDir (Join-Path $OutputPath $d) }
 
 $Summary = New-Object System.Collections.Generic.List[string]
 $Errors  = 0
