@@ -314,7 +314,7 @@ if ($compromised -or $exploited) {
     'Prévenir l''équipe sécurité avec ce rapport HTML (et lancer Export-NemesIISForensics.ps1 pour la collecte complète).' | ForEach-Object { $todo.Add($_) }
 }
 if ($exposed -and $patchState -ne 'ACTIF' -and -not $noFix) { $todo.Add($(if ($compromised -or $exploited) {'Après la collecte : '} else {''}) + "installer $expected (si absent) et redémarrer, puis relancer ce rapport.") }
-if ($okKeys.Count -or $compromised -or $exploited) { $todo.Add('Renouveler les clés ASP.NET (machineKey) de RD Web Access et des autres sites avant toute remise en ligne : README NemesIIS, section « Renouveler les clés ASP.NET » (emplacements des clés : détails techniques ci-dessous).') }
+if ($okKeys.Count -or $compromised -or $exploited) { $todo.Add('Renouveler les clés ASP.NET (machineKey) de RD Web Access et des autres sites avant toute remise en ligne : README NemesIIS, section « Renouveler les clés ASP.NET » (emplacements des clés : liste « CLÉS ASP.NET » ci-dessous).') }
 if ($compromised -and $isDC)        { $todo.Add('Contrôleur de domaine compromis : restauration d''avant l''attaque, krbtgt réinitialisé deux fois, mots de passe administrateurs, services et utilisateurs à changer.') }
 if ($miner.Count)                   { $todo.Add('Bloquer en sortie sur le firewall les serveurs de minage (config.json du mineur) et chercher le mineur sur les autres serveurs.') }
 if (-not $avOk -and $mp)            { $todo.Add('Réactiver la protection en temps réel de Windows Defender (ou installer l''antivirus/EDR habituel).') }
@@ -424,6 +424,10 @@ Say ''; Say '=================================================================' 
 Say "  RÉSULTAT : $verdict" $cc[$lvl]
 Say '=================================================================' $cc[$lvl]
 Say '  À FAIRE :' White; $i = 1; $todo | ForEach-Object { Say "   $i. $_" White; $i++ }
+$crit = @($F | Where-Object Niveau -eq 'CRIT')
+if ($crit.Count) { Say ''; Say '  POURQUOI (constats critiques) :' Red; $crit | ForEach-Object { Say "   - [$($_.Section)] $($_.Constat)" Red } }
+if ($mkRows.Count) { Say ''; Say '  CLÉS ASP.NET (où elles sont, valeurs non lues) :' White; $mkRows | ForEach-Object { Say "   - $($_.Type) : $($_.Emplacement)" White }
+    Say '    Procédure : README NemesIIS, section « Renouveler les clés ASP.NET » (A = clé EXPLICITE, B = auto-générée).' White }
 if ($zipInfo) { Say ''; Say "  Preuves : $zipInfo" Yellow }
 Say ''; Say "  Rapport complet (à envoyer au support) : $base.html" White
 @($txt) + '' + '--- Détails ---' + ($F | ForEach-Object { "[$($_.Niveau)] $($_.Section) : $($_.Constat)" }) | Set-Content "$base.txt" -Encoding UTF8
