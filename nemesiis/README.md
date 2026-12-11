@@ -144,6 +144,8 @@ Le script **ne modifie pas le système** (il lit et copie uniquement). Durée : 
 6. `network\tcp.csv` + `network\cache-dns.csv` → où le serveur se connecte.
 
 ### 4. Décider : nettoyer ou reconstruire — **à escalader équipe sécu**
+**Si un snapshot ou une sauvegarde d'avant l'entrée de l'attaquant existe : préférer la restauration**, en suivant **[RESTAURATION.md](RESTAURATION.md)** (dans IRM : guide ★ de la fiche). Attention : restaurer sans corriger ni renouveler les clés ASP.NET ne sert à rien.
+
 **Reconstruire** (réinstallation propre + restauration des **données** uniquement, depuis une sauvegarde antérieure au 08/12/2026) si l'un de ces éléments est présent : passage en SYSTEM (GodPotato, PrintSpoofer, compte admin créé), pilote non signé ou inconnu, injection dans un processus système, Mimikatz / accès à LSASS, ou rebond vers un contrôleur de domaine. Dans ces cas, un nettoyage ne garantit rien.
 Sinon (code exécuté uniquement en tant que pool IIS, webshell sans élévation), un nettoyage ciblé est envisageable.
 
@@ -189,6 +191,13 @@ Procédure complète dans **[CLES-ASPNET.md](CLES-ASPNET.md)** (dans IRM : guide
 | Comptes | Administrateur local caché commençant par `svc_iis` |
 | Defender | Exclusions ajoutées (`C:\ProgramData\netsvc`, dossier de l'implant) |
 | Outils | Cobalt Strike (injecté dans `WerFault.exe` ou `svchost.exe -k wksvc` 32 bits), GodPotato, PrintSpoofer, Mimikatz, XMRig, FinalNimAgent, NukeRAT, Invoke-ConPtyShell |
+
+**Comportements observés sur le terrain (à chercher même sans indice connu) :**
+- **Processeur à 100 %, RDP impossible** : mineur de cryptomonnaie lancé par le pool IIS, souvent sous un nom de logiciel connu (navigateur…) ou un nom aléatoire, dans `C:\Windows\Temp`. Reprendre la main par la console de l'hyperviseur.
+- **Webshell déguisé en page 404** : fichier `.ashx` / `.aspx` récent à la racine d'un site, qui répond toujours « 404 ». Dans les journaux IIS : des **POST vers un `.ashx` en code 404**. Un code 404 ne prouve donc pas un échec.
+- **Commandes passées dans un en-tête HTTP** : elles n'apparaissent pas dans les journaux IIS. Seul l'audit des processus (4688 avec ligne de commande) les montre.
+- **Clés ASP.NET lues plusieurs fois**, par des attaquants différents.
+- **Propagation interne** : le programme déposé peut balayer le réseau et tenter SSH, bases de données, API Docker. Vérifier les machines voisines.
 
 Ces indices évoluent vite et plusieurs groupes exploitent la faille avec des outils différents : **l'absence d'indice connu ne prouve pas l'absence de compromission**. Le script d'export ne se limite pas à cette liste (anomalies génériques : signatures, dates, emplacements).
 
