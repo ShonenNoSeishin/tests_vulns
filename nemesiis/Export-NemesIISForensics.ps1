@@ -8,7 +8,7 @@
   ASP.NET (le code injecte s'y trouve), webshells, comptes et groupes, taches planifiees,
   services, pilotes (rootkit), modules IIS, DLL non signees chargees dans les processus
   (injection), persistance registre/WMI/BITS, exclusions Defender, connexions reseau, historique
-  PowerShell, ruches de registre, Amcache/Prefetch. Un fichier 00-RESUME.txt liste en tete tout
+  PowerShell, Prefetch. Un fichier 00-RESUME.txt liste en tete tout
   ce qui merite d'etre regarde en premier.
 
   NE MODIFIE PAS le systeme analyse : il lit, copie et ecrit uniquement dans le dossier de sortie.
@@ -18,7 +18,6 @@
   (PowerShell "Executer en tant qu'administrateur" -- obligatoire)
   .\Export-NemesIISForensics.ps1
   .\Export-NemesIISForensics.ps1 -OutputPath E:\IR -Since 2026-12-01
-  .\Export-NemesIISForensics.ps1 -IncludeCredentialHives   # + ruches SAM/SECURITY (SENSIBLE)
   .\Export-NemesIISForensics.ps1 -NoFileCopy               # inventaire + hash, sans copier les fichiers suspects
 
   -OutputPath : idealement un disque/partage EXTERNE au serveur (cle USB, partage de l'equipe IR),
@@ -38,7 +37,6 @@
 param(
   [string]$OutputPath,
   [datetime]$Since = '2026-12-01',
-  [switch]$IncludeCredentialHives,
   [switch]$NoFileCopy,
   [int]$MaxCopySizeMB = 50
 )
@@ -47,8 +45,8 @@ $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $Start = Get-Date
 $Host_ = $env:COMPUTERNAME
-# Dossier racine protege (Administrateurs + SYSTEM uniquement) : il contiendra ruches, web.config avec
-# machineKey, eventuellement SAM/SECURITY -- jamais lisible ni manipulable par l'identite du pool IIS (= l'attaquant).
+# Dossier racine protege (Administrateurs + SYSTEM uniquement) : il contiendra
+# configurations ASP.NET, journaux Security, historiques -- jamais lisible ni manipulable par l'identite du pool IIS (= l'attaquant).
 # Par defaut : directement a la racine du disque systeme (pas de dossier parent partage qu'un utilisateur local
 # aurait pu creer a l'avance), avec un suffixe aleatoire (nom imprevisible).
 $Rand = -join ((48..57) + (97..122) | Get-Random -Count 8 | ForEach-Object { [char]$_ })
@@ -58,7 +56,7 @@ $OutputPath = Join-Path $IrRoot 'collecte'
 
 if ($env:OS -ne 'Windows_NT') { Write-Host "[ERREUR] script reserve a Windows (collecte IIS/.NET Framework)."; exit 1 }
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $IsAdmin) { Write-Host "[ERREUR] lancer PowerShell en tant qu'administrateur (journaux Security, ruches, modules de processus)."; exit 1 }
+if (-not $IsAdmin) { Write-Host "[ERREUR] lancer PowerShell en tant qu'administrateur (journaux Security, modules de processus)."; exit 1 }
 
 if (-not (Test-Path -LiteralPath $ParentDir)) { $null = New-Item -ItemType Directory -Path $ParentDir -Force }
 if ((Get-Item -LiteralPath $ParentDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -103,7 +101,7 @@ function New-SafeDir($path) {
   Assert-SafeDir $path
 }
 New-SafeDir $OutputPath
-$Dirs = 'evtx','events','iis','iis\logs','aspnet','web','persistence','accounts','processes','network','defender','drivers','files','files\copies','registry','users','system'
+$Dirs = 'evtx','events','iis','iis\logs','aspnet','web','persistence','accounts','processes','network','defender','drivers','files','files\copies','users','system','web\configs'
 foreach ($d in $Dirs) { New-SafeDir (Join-Path $OutputPath $d) }
 
 $Summary = New-Object System.Collections.Generic.List[string]
@@ -119,6 +117,17 @@ function Run-Step($name, [scriptblock]$sb) {
 function Get-Sha256($path) {
   try { $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite,Delete'); try { $h = [Security.Cryptography.SHA256]::Create().ComputeHash($fs) } finally { $fs.Dispose() }
         return ([BitConverter]::ToString($h) -replace '-', '') } catch { return '' }
+}
+# Copie d'un fichier .config avec les SECRETS MASQUES (machineKey, mots de passe des chaines de connexion) :
+# la collecte doit montrer OU sont les secrets a faire tourner, jamais en emporter les valeurs.
+function Save-MaskedConfig($src, $dst) {
+  try {
+    $t = [IO.File]::ReadAllText($src)
+    $t = $t -replace '(?i)\b(validationKey|decryptionKey)\s*=\s*"[^"]*"', '$1="***MASQUE***"'
+    $t = $t -replace '(?i)\b(password|pwd)\s*=\s*"[^"]*"', '$1="***MASQUE***"'
+    $t = $t -replace '(?i)\b(password|pwd)\s*=\s*(?!["*])[^;"]+', '$1=***MASQUE***'
+    [IO.File]::WriteAllText($dst, $t)
+  } catch { Log "  config illisible : $src" }
 }
 $SigCache = @{}
 function Get-Sig($path) {
@@ -208,7 +217,7 @@ Run-Step "2. Export complet des journaux d'evenements (.evtx)" {
   Get-WinEvent -FilterHashtable @{ LogName='System'; Id=104 } -ErrorAction SilentlyContinue | ForEach-Object { Flag 'JOURNAL' "journal efface le $($_.TimeCreated) : $($_.Message -replace '\s+',' ')" }
   & auditpol.exe /get /category:* > (Out 'evtx\politique-audit.txt') 2>&1
   $pa = Get-Content (Out 'evtx\politique-audit.txt') -Raw
-  if ($pa -notmatch 'Process Creation\s+Success|Cr.ation du processus\s+Succ') { Flag 'AUDIT' "l'audit 'Creation de processus' (4688) n'etait PAS actif : l'historique des commandes lancees par w3wp sera partiel -- s'appuyer sur IIS, Temporary ASP.NET Files, Prefetch/Amcache et Defender" }
+  if ($pa -notmatch 'Process Creation\s+Success|Cr.ation du processus\s+Succ') { Flag 'AUDIT' "l'audit 'Creation de processus' (4688) n'etait PAS actif : l'historique des commandes lancees par w3wp sera partiel -- s'appuyer sur IIS, Temporary ASP.NET Files, Prefetch et Defender" }
 }
 
 # ============================================================== 3. Evenements cles filtres (lisibles en CSV)
@@ -282,7 +291,7 @@ $Sites = @()
 Run-Step "4. IIS : configuration, sites, modules, journaux" {
   $inetCfg = "$env:windir\System32\inetsrv\config"
   if (-not (Test-Path $inetCfg)) { Log "  IIS non installe"; return }
-  Copy-Item "$inetCfg\*.config" (Out 'iis') -Force -ErrorAction SilentlyContinue
+  Get-ChildItem "$inetCfg\*.config" -File -ErrorAction SilentlyContinue | ForEach-Object { Save-MaskedConfig $_.FullName (Out ("iis\" + $_.Name)) }
   if (Test-Path "$inetCfg\schema") { Get-ChildItem "$inetCfg\schema" -File | Select-Object Name, Length, LastWriteTime | Export-Csv (Out 'iis\schema-files.csv') -NoTypeInformation -Encoding UTF8 }
   Get-ChildItem "$env:SystemDrive\inetpub\history" -Directory -ErrorAction SilentlyContinue | Select-Object Name, CreationTime | Export-Csv (Out 'iis\historique-config.csv') -NoTypeInformation -Encoding UTF8
   [xml]$ahc = Get-Content "$inetCfg\applicationHost.config" -Raw
@@ -353,7 +362,7 @@ Run-Step "5. ASP.NET : Temporary ASP.NET Files, configuration, machineKey" {
   foreach ($fw in Get-ChildItem "$env:windir\Microsoft.NET\Framework*\v*" -Directory -ErrorAction SilentlyContinue) {
     foreach ($f in 'Config\machine.config','Config\web.config','Aspnet.config') {
       $src = Join-Path $fw.FullName $f
-      if (Test-Path $src) { Copy-Item $src (Out ("aspnet\" + $fw.Parent.Name + '_' + $fw.Name + '_' + ($f -replace '\\','_'))) -Force }
+      if (Test-Path $src) { Save-MaskedConfig $src (Out ("aspnet\" + $fw.Parent.Name + '_' + $fw.Name + '_' + ($f -replace '\\','_'))) }
     }
   }
   # machineKey : on note seulement OU elles sont definies (valeurs masquees) -- a faire tourner dans tous les cas
@@ -379,8 +388,9 @@ Run-Step "6. Racines web : fichiers crees/modifies, webshells" {
     }
   }
   Save-Csv $rows 'web\inventaire-racines-web.csv'
-  # web.config des sites (copies integrales : handlers/modules ajoutes, machineKey)
-  foreach ($r in $roots) { Get-ChildItem -LiteralPath $r -Recurse -File -Filter web.config -ErrorAction SilentlyContinue | ForEach-Object { Copy-Evidence $_.FullName 'web.config de site' } }
+  # web.config des sites (handlers/modules ajoutes par l'attaquant ; secrets masques)
+  foreach ($r in $roots) { Get-ChildItem -LiteralPath $r -Recurse -File -Filter web.config -ErrorAction SilentlyContinue | ForEach-Object {
+    Save-MaskedConfig $_.FullName (Out ("web\configs\" + (($_.FullName -replace '[:\\]', '_').TrimStart('_')))) } }
 }
 
 # ============================================================== 7. Comptes et groupes
@@ -601,8 +611,8 @@ Run-Step "13. Fichiers executables/scripts crees depuis $($Since.ToString('yyyy-
   Save-Csv ($rows | Sort-Object Created) 'files\chronologie-fichiers-recents.csv'
 }
 
-# ============================================================== 14. Artefacts d'execution, historique, ruches
-Run-Step "14. Historique PowerShell, Prefetch, Amcache, ruches de registre" {
+# ============================================================== 14. Artefacts d'execution, historique
+Run-Step "14. Historique PowerShell, Prefetch" {
   Get-ChildItem "$env:SystemDrive\Users\*\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt" -Force -ErrorAction SilentlyContinue | ForEach-Object {
     $u = $_.FullName.Split('\')[2]; Copy-Item $_.FullName (Out "users\historique-powershell-$u.txt") -Force }
   foreach ($sp in "$env:windir\System32\config\systemprofile", "$env:windir\SysWOW64\config\systemprofile", "$env:windir\ServiceProfiles\NetworkService", "$env:windir\ServiceProfiles\LocalService") {
@@ -611,17 +621,6 @@ Run-Step "14. Historique PowerShell, Prefetch, Amcache, ruches de registre" {
   }
   if (Test-Path "$env:windir\Prefetch") { $null = New-Item -ItemType Directory -Force (Out 'system\prefetch'); Copy-Item "$env:windir\Prefetch\*.pf" (Out 'system\prefetch') -Force -ErrorAction SilentlyContinue
     Get-ChildItem "$env:windir\Prefetch" -Filter *.pf | Select-Object Name, CreationTime, LastWriteTime | Sort-Object LastWriteTime -Descending | Export-Csv (Out 'system\prefetch-liste.csv') -NoTypeInformation -Encoding UTF8 }
-  # Ruches verrouillees : copie par cliche instantane (esentutl /vss) -- lecture seule pour le systeme
-  $am = "$env:windir\AppCompat\Programs\Amcache.hve"
-  if (Test-Path $am) { & esentutl.exe /y $am /vss /d (Out 'registry\Amcache.hve') > $null 2>&1 }
-  & reg.exe save HKLM\SYSTEM (Out 'registry\SYSTEM.hiv') /y > $null 2>&1
-  & reg.exe save HKLM\SOFTWARE (Out 'registry\SOFTWARE.hiv') /y > $null 2>&1
-  if ($IncludeCredentialHives) {
-    & reg.exe save HKLM\SAM (Out 'registry\SAM.hiv') /y > $null 2>&1
-    & reg.exe save HKLM\SECURITY (Out 'registry\SECURITY.hiv') /y > $null 2>&1
-    Log "  ruches SAM/SECURITY exportees : CONTIENNENT DES SECRETS -- stocker l'archive comme une donnee sensible"
-  }
-  Get-ChildItem (Out 'registry') -File | ForEach-Object { Log "  ruche $($_.Name) : $([math]::Round($_.Length/1MB,1)) Mo" }
 }
 
 # ============================================================== 15. Resume, manifeste, archive

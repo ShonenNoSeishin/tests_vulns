@@ -91,9 +91,9 @@ Couper l'accès Internet entrant/sortant du serveur au pare-feu (garder un accè
 ```powershell
 # PowerShell administrateur — de préférence vers un disque/partage EXTERNE au serveur
 .\Export-NemesIISForensics.ps1 -OutputPath E:\IR
-.\Export-NemesIISForensics.ps1 -OutputPath E:\IR -Since 2026-11-15 -IncludeCredentialHives
+.\Export-NemesIISForensics.ps1 -OutputPath E:\IR -Since 2026-11-15
 ```
-Le script **ne modifie pas le système** (il lit et copie uniquement). Durée : 5 à 30 minutes selon la taille des journaux. Il produit un dossier `IR-<machine>-<date>-<aléatoire>` (à la racine de `C:\` par défaut), **lisible uniquement par les Administrateurs et SYSTEM** — il contient des secrets (clés machineKey, ruches) que l'identité du pool IIS, donc l'attaquant, ne doit pas pouvoir lire. Dedans : `collecte\`, une archive `.zip` et son empreinte SHA256 (**à noter dans le ticket**).
+Le script **ne modifie pas le système** (il lit et copie uniquement). Durée : 5 à 30 minutes selon la taille des journaux. Il produit un dossier `IR-<machine>-<date>-<aléatoire>` (à la racine de `C:\` par défaut), **lisible uniquement par les Administrateurs et SYSTEM** — il contient des données sensibles (journaux de sécurité, configurations, historiques) que l'identité du pool IIS, donc l'attaquant, ne doit pas pouvoir lire. **Aucun secret n'est emporté** : clés machineKey et mots de passe des fichiers `.config` sont masqués dans les copies, et ni les ruches SAM/SECURITY ni aucune autre ruche ne sont collectées. Dedans : `collecte\`, une archive `.zip` et son empreinte SHA256 (**à noter dans le ticket**).
 
 | Dossier | Ce qu'il contient | À quoi ça sert |
 |---|---|---|
@@ -110,10 +110,12 @@ Le script **ne modifie pas le système** (il lit et copie uniquement). Durée : 
 | `network\` | Connexions TCP/UDP par processus, cache DNS, routes, ARP, hosts, proxy, pare-feu, partages, sessions RDP | Serveurs de contrôle (C2), rebonds |
 | `defender\` | Exclusions, état, détections, journaux MPLog | Exclusions ajoutées par l'attaquant |
 | `files\` | Chronologie des exécutables/scripts créés depuis la date `-Since` (hash + signature) ; `copies\` = fichiers suspects renommés `<sha256>.bin` | Outils déposés ; échantillons pour analyse |
-| `users\`, `system\`, `registry\` | Historiques PowerShell (y compris SYSTEM), Prefetch, Amcache, ruches SYSTEM/SOFTWARE (+ SAM/SECURITY si demandé), KB installés, logiciels | Ce qui a été exécuté, même effacé depuis |
+| `users\`, `system\` | Historiques PowerShell (y compris SYSTEM), Prefetch, KB installés, logiciels | Ce qui a été exécuté, même effacé depuis |
 | `MANIFEST-SHA256.csv` | Empreinte de chaque fichier collecté | Intégrité de la preuve |
 
-> L'antivirus du poste d'analyse peut détecter des fichiers de `files\copies\` : c'est attendu, ce sont les échantillons. Ne pas ouvrir/exécuter ces fichiers. `-IncludeCredentialHives` ajoute les ruches SAM/SECURITY (hash de mots de passe) : archive à traiter comme une donnée sensible.
+> L'antivirus du poste d'analyse peut détecter des fichiers de `files\copies\` : c'est attendu, ce sont les échantillons. Ne pas ouvrir/exécuter ces fichiers.
+>
+> Antivirus sur le poste qui télécharge (Bitdefender, Defender…) : le script contient, pour les **reconnaître**, des noms d'outils d'attaque (Mimikatz, GodPotato…). Un blocage reste possible : vérifier l'empreinte SHA256 du fichier, puis demander une exception ciblée sur ce fichier à l'administrateur de l'antivirus. **Jamais d'exclusion de dossier sur un serveur compromis.**
 
 ### 3. Analyser — retracer la chronologie
 1. `iis\requetes-suspectes.csv` → **première requête d'exploitation** (heure UTC) et IP sources.
@@ -173,8 +175,9 @@ Ces indices évoluent vite et plusieurs groupes exploitent la faille avec des ou
 - **Pas de script bash** : la faille ne concerne que Windows / .NET Framework. Linux (y compris Mono) n'est pas visé par l'avis Microsoft.
 - **Conteneurs Windows** (`mcr.microsoft.com/dotnet/framework/aspnet`) : non sondés par le script. Reconstruire l'image sur une base de décembre 2026 (`docker pull` de l'image de base puis rebuild).
 - La détection compare `System.Web.dll` aux versions du tableau Microsoft du 11/12/2026. Une mise à jour .NET ultérieure (janvier 2027…) donnera des versions plus élevées, correctement vues comme corrigées.
-- Les journaux IIS ne sont analysés que s'ils existent encore (rotation, suppression par l'attaquant) ; sans audit 4688 ni Sysmon, les commandes exécutées ne sont visibles qu'indirectement (Prefetch, Amcache, fichiers déposés, Defender).
-- Le script d'export ne fait pas de **capture mémoire** : si un implant purement en mémoire est suspecté (Cobalt Strike), faire une capture avec l'outil de l'équipe sécu **avant** tout redémarrage.
+- Les journaux IIS ne sont analysés que s'ils existent encore (rotation, suppression par l'attaquant) ; sans audit 4688 ni Sysmon, les commandes exécutées ne sont visibles qu'indirectement (Prefetch, fichiers déposés, Defender).
+- Le script d'export ne collecte **ni ruches de registre (SAM/SECURITY/SYSTEM/SOFTWARE), ni Amcache, ni capture mémoire** : ce sont des opérations proches de celles d'un vol d'identifiants, réservées aux outils forensiques de l'équipe sécu (KAPE, Velociraptor…). Les clés de persistance du registre sont tout de même exportées en CSV.
+- Pas de **capture mémoire** : si un implant purement en mémoire est suspecté (Cobalt Strike), faire une capture avec l'outil de l'équipe sécu **avant** tout redémarrage.
 
 ## Impact sur nos solutions
 
