@@ -34,7 +34,7 @@ results:                           # comment lire le résultat du script
 fix:                               # corrections par cas, avec la commande à copier
   - {for: "Debian / Ubuntu", command: "apt update && apt upgrade"}
 fixed_versions: "Texte libre"
-docs: [README.md]                  # fichiers Markdown affichés dans l'article
+docs: [README.md]                  # Markdown : le 1er = article complet (replié) ; les suivants = guides affichés ouverts, chacun dans sa carte (titre = 1re ligne « # »)
 references:
   - {title: "Avis éditeur", url: "https://…"}
 ```
