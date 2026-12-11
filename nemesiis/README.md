@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | **Suis-je concerné ?** | Tout Windows (Server 2012 → 2025) avec **IIS + ASP.NET (.NET Framework 3.5 ou 4.x)** et une mise à jour .NET antérieure à décembre 2026. Exchange, SharePoint, WSUS, RD Web Access, Veeam Enterprise Manager et tout site ASP.NET « classique » sont concernés. **.NET 5+ / .NET Core / ASP.NET Core ne sont pas touchés.** |
-| **Comment tester ?** | `.\Test-NemesIIS.ps1` en PowerShell administrateur. Lecture seule. Vérifie le correctif, l'exposition **et** cherche les traces d'attaque connues. |
+| **Comment tester ?** | `.\Rapport-NemesIIS.ps1` en PowerShell (ISE) administrateur : **rapport HTML** à feux verts/rouges, lecture seule. Ou `.\Test-NemesIIS.ps1` pour un résultat en ligne de commande. |
 | **Comment corriger ?** | Windows Update (mise à jour .NET Framework **+** mise à jour cumulative Windows de décembre 2026), puis **redémarrer** — sans redémarrage, rien n'est corrigé. |
 | **Machine déjà attaquée ?** | **Ne rien nettoyer d'abord.** Lancer `.\Export-NemesIISForensics.ps1`, copier l'archive hors du serveur, **puis** suivre la section [Machine compromise](#machine-compromise--procédure). |
 
@@ -38,6 +38,24 @@ Postes clients (rarement des serveurs IIS, mais affectés) : Windows 10 21H2/22H
 
 ## Vérifier une machine
 
+### Le plus simple : le rapport HTML (`Rapport-NemesIIS.ps1`)
+
+PowerShell ISE **en administrateur** → *Fichier* → *Ouvrir* `Rapport-NemesIIS.ps1` → **F5**. Durée : 2 à 5 minutes. Le rapport s'ouvre dans le navigateur et répond à 5 questions (concerné ? correctif actif ? attaqué ? attaque réussie ? antivirus et journaux en ordre ?), puis donne la liste **À faire**.
+
+- Résultats dans `C:\ProgramData\IR-NemesIIS\` (dossier réservé aux Administrateurs et à SYSTEM) : `Rapport-<serveur>-<date>.html` (**à joindre au ticket**), `.txt`, `.csv` des attaques.
+- Si le serveur est compromis, il copie automatiquement les preuves de base (journaux IIS, journaux Windows, fichiers déposés…) dans un `.zip`, **secrets masqués**. Pour une collecte complète, lancer en plus `Export-NemesIISForensics.ps1` (voir [Machine compromise](#machine-compromise--procédure)).
+- Il garde l'état de chaque passage : au lancement suivant, il affiche **ce qui a changé** (ex. correctif `MANQUANT` → `ACTIF`).
+- Il indique **où sont les clés ASP.NET** du serveur (dans les détails techniques, valeurs jamais lues) : c'est ce qui permet de choisir la méthode pour [les renouveler](#renouveler-les-clés-aspnet-machinekey).
+- Si le dossier `C:\ProgramData\IR-NemesIIS` existe déjà avec d'autres droits (créé par un autre compte), le script refuse de s'en servir : le signaler à l'équipe sécu, le renommer, relancer.
+
+| Verdict | Que faire |
+|---|---|
+| `SERVEUR COMPROMIS` / `FAILLE EXPLOITÉE` | **Stop.** Suivre [Machine compromise](#machine-compromise--procédure). |
+| `VULNÉRABLE` / `ATTAQUÉ SANS SUCCÈS - CORRECTIF À ACTIVER` | [Corriger](#corriger) tout de suite, relancer le rapport. |
+| `PROTÉGÉ` / `PROTÉGÉ (tentatives échouées)` / `NON CONCERNÉ` | Rien, sauf les points « À faire » restants (journaux, antivirus). |
+
+### En ligne de commande (`Test-NemesIIS.ps1`)
+
 ```powershell
 # PowerShell "Exécuter en tant qu'administrateur"
 .\Test-NemesIIS.ps1                    # correctif + exposition + indices d'attaque (depuis le 01/12/2026)
@@ -64,7 +82,7 @@ Codes de sortie : `0` rien de vulnérable · `1` à vérifier · `2` vulnérable
 1. Windows Update → installer **toutes** les mises à jour de décembre 2026 (la mise à jour **.NET Framework** *et* la **mise à jour cumulative Windows**). Hors ligne / WSUS : KB du tableau ci-dessus.
 2. **Redémarrer le serveur** (obligatoire — `w3wp.exe` continue sinon d'utiliser l'ancien code). Derrière un répartiteur de charge : **chaque nœud**.
 3. Relancer `.\Test-NemesIIS.ps1` → doit afficher `[CORRIGÉ]` partout.
-4. Si le serveur était **exposé sur Internet avant le correctif** : regénérer les clés machineKey (voir étape 6 de la procédure compromission) — le correctif ne rend pas inutiles des clés déjà volées.
+4. Si le rapport indique une attaque réussie, un vol de clés ou une compromission : [renouveler les clés ASP.NET](#renouveler-les-clés-aspnet-machinekey) — le correctif ne rend pas inutiles des clés déjà volées.
 
 ### Server 2012 / 2012 R2 — **à escalader équipe sécu/infra**
 
@@ -149,12 +167,75 @@ iisreset /stop; Remove-Item "$env:windir\Microsoft.NET\Framework*\v*\Temporary A
 ```
 
 ### 6. Faire tourner les secrets (obligatoire, même après reconstruction)
-- **machineKey ASP.NET** : Gestionnaire IIS → site → *Clé d'ordinateur* (Machine Key) → *Générer les clés* → *Appliquer*, pour chaque site / application, puis `iisreset`. Les clés volées permettent sinon de revenir sans exploit.
+- **Clés ASP.NET (machineKey)** : voir [Renouveler les clés ASP.NET](#renouveler-les-clés-aspnet-machinekey). Les clés volées permettent sinon de revenir **sans exploit**, même sur un serveur corrigé.
 - Mots de passe des **comptes de pool**, **chaînes de connexion** (SQL…), clés d'API et certificats présents sur le serveur ; mots de passe de **tous les comptes qui se sont connectés** au serveur depuis le 08/12 si Mimikatz/LSASS est en cause.
 - Cloud : considérer l'identité managée / le rôle de l'instance comme compromis.
 
 ### 7. Vérifier
 Relancer `.\Test-NemesIIS.ps1` : `[CORRIGÉ]` et **aucun** `[INDICE DE COMPROMISSION]`. Surveiller les journaux IIS et les connexions sortantes pendant au moins 2 semaines.
+
+## Renouveler les clés ASP.NET (machineKey)
+
+**Pourquoi.** Les clés ASP.NET signent et chiffrent les cookies de connexion et les données des pages (ViewState). Un attaquant qui les a volées peut **fabriquer une requête que le serveur exécute**, **sans passer par la faille** : le correctif ne le bloque pas. Seules de nouvelles clés le bloquent.
+
+**Quand.** Si le rapport indique `SERVEUR COMPROMIS`, `FAILLE EXPLOITÉE` ou un **vol de clés**. Par prudence, aussi pour un serveur **exposé sur Internet et non corrigé** pendant la vague d'attaques (à partir du 09/12/2026).
+
+**Avant de commencer — dans cet ordre :**
+1. Correctif **actif** (rapport : `Le correctif Microsoft est-il actif ? Oui`) et nettoyage terminé. Sinon l'attaquant vole aussi les nouvelles clés.
+2. Prévenir : **tous les utilisateurs du site seront déconnectés** (RD Web Access compris) et les formulaires en cours seront perdus. Le faire hors heures de pointe.
+3. Regarder **où sont les clés** : rapport HTML → *Détails techniques* → tableau **Clés ASP.NET** (ou `aspnet\machinekeys-emplacements.txt` dans la collecte de l'export). Deux cas possibles, souvent les deux sur un même serveur.
+
+| Le rapport indique | Ce que ça veut dire | Méthode |
+|---|---|---|
+| `EXPLICITE (écrite dans le fichier)` + chemin d'un `web.config` | La clé est écrite en clair dans ce fichier | **A** |
+| `auto-générée (registre)` ou `auto-générée` | Windows a créé la clé tout seul et la garde dans le registre | **B** |
+| Exchange, SharePoint, ou plusieurs serveurs derrière un répartiteur de charge | Clés partagées entre serveurs ou gérées par le produit | **À escalader équipe sécu/infra** (voir plus bas) |
+
+### Méthode A — clé écrite dans un `web.config` (action L2, ou L1 accompagné)
+
+**Avec le Gestionnaire IIS :** sélectionner le site ou l'application dont le `web.config` est cité → *Clé d'ordinateur* (Machine Key) → Méthode de validation **HMACSHA256**, Méthode de chiffrement **AES** → dans le volet *Actions* : **Générer les clés** → **Appliquer**.
+
+**Ou en PowerShell administrateur** (les clés ne sont jamais affichées) :
+```powershell
+Import-Module WebAdministration
+# Chemin IIS du site / de l'application dont le web.config contient la clé (voir Get-Website et Get-WebApplication)
+$cible = 'IIS:\Sites\Default Web Site\RDWeb\Pages'
+# Sauvegarde du web.config dans le dossier protégé (contient les anciennes clés : à supprimer une fois le site validé)
+$wc = Join-Path ([Environment]::ExpandEnvironmentVariables((Get-Item $cible).PhysicalPath)) 'web.config'
+Copy-Item $wc "$env:ProgramData\IR-NemesIIS\web.config.$((Get-Date).ToString('yyyyMMdd-HHmm')).avant-rotation"
+function New-HexKey([int]$octets) { $b = New-Object byte[] $octets; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('X2') }) }
+Set-WebConfigurationProperty -PSPath $cible -Filter system.web/machineKey -Name validation    -Value HMACSHA256
+Set-WebConfigurationProperty -PSPath $cible -Filter system.web/machineKey -Name decryption    -Value AES
+Set-WebConfigurationProperty -PSPath $cible -Filter system.web/machineKey -Name validationKey -Value (New-HexKey 64)
+Set-WebConfigurationProperty -PSPath $cible -Filter system.web/machineKey -Name decryptionKey -Value (New-HexKey 32)
+```
+Répéter pour **chaque** `web.config` listé `EXPLICITE`. IIS recharge le site tout seul quand son `web.config` change.
+
+Si la clé est dans `machine.config` ou dans le `web.config` racine de `C:\Windows\Microsoft.NET\Framework*\…\Config\` (niveau serveur, tous les sites) : Gestionnaire IIS → **nœud du serveur** → *Clé d'ordinateur*, même manipulation, puis `iisreset`. Les dossiers `Framework` (32 bits) et `Framework64` ont chacun leur fichier : en cas de doute, **escalader**.
+
+### Méthode B — clé auto-générée (registre)
+
+ASP.NET garde une clé par identité de pool d'applications. On efface les clés stockées ; ASP.NET en crée de nouvelles au redémarrage d'IIS.
+```powershell
+foreach ($v in '4.0.30319.0', '2.0.50727.0') {
+  Get-ChildItem "HKLM:\SOFTWARE\Microsoft\ASP.NET\$v\AutoGenKeys" -ErrorAction SilentlyContinue | ForEach-Object {
+    Remove-ItemProperty -Path $_.PSPath -Name AutoGenKeyV4, AutoGenKey, AutoGenKeyCreationTime, AutoGenKeyFormat -ErrorAction SilentlyContinue
+  }
+}
+iisreset
+```
+Pool qui tourne sous un **compte de service dédié avec profil chargé** : sa clé est dans le profil de ce compte, pas sous `AutoGenKeys`. Dans ce cas, ou si le doute persiste : appliquer la **méthode A** à ce site. Une clé écrite dans le `web.config` remplace la clé auto-générée, quel que soit l'endroit où celle-ci est stockée.
+
+### Exchange, SharePoint, fermes de serveurs — à escalader équipe sécu/infra
+- **Plusieurs serveurs derrière un répartiteur de charge** : ils doivent tous avoir **les mêmes** nouvelles clés. Générer une fois (méthode A), puis recopier le bloc `<machineKey>` sur les autres nœuds par un canal sûr : **jamais par e-mail ni dans un ticket**.
+- **SharePoint** : la rotation se fait avec les commandes SharePoint (`Set-SPMachineKey` puis `Update-SPMachineKey` par application web), puis `iisreset` sur **tous** les serveurs de la ferme. Ne pas modifier les `web.config` à la main.
+- **Exchange** : ne pas modifier les `web.config` d'Exchange à la main ; suivre la procédure Microsoft pour la version installée.
+
+### Vérifier
+1. Le site s'ouvre et on peut se reconnecter (pour RD Web Access : connexion et lancement d'une application).
+2. Relancer `Rapport-NemesIIS.ps1` : verdict sans nouvelle alerte.
+3. Supprimer les sauvegardes `web.config.*.avant-rotation` une fois le site validé.
+4. Changer aussi les autres secrets du serveur : mots de passe des **chaînes de connexion** (SQL…), des **comptes de pool**, clés d'API (voir [étape 6 de la procédure compromission](#6-faire-tourner-les-secrets-obligatoire-même-après-reconstruction)).
 
 ## Indices de compromission connus (publiés par Huntress, Acronis, Rapid7, Talos, CrowdStrike)
 
@@ -177,6 +258,7 @@ Ces indices évoluent vite et plusieurs groupes exploitent la faille avec des ou
 - La détection compare `System.Web.dll` aux versions du tableau Microsoft du 11/12/2026. Une mise à jour .NET ultérieure (janvier 2027…) donnera des versions plus élevées, correctement vues comme corrigées.
 - Les journaux IIS ne sont analysés que s'ils existent encore (rotation, suppression par l'attaquant) ; sans audit 4688 ni Sysmon, les commandes exécutées ne sont visibles qu'indirectement (Prefetch, fichiers déposés, Defender).
 - Le script d'export ne collecte **ni ruches de registre (SAM/SECURITY/SYSTEM/SOFTWARE), ni Amcache, ni capture mémoire** : ce sont des opérations proches de celles d'un vol d'identifiants, réservées aux outils forensiques de l'équipe sécu (KAPE, Velociraptor…). Les clés de persistance du registre sont tout de même exportées en CSV.
+- `Rapport-NemesIIS.ps1` lit les détections de **Windows Defender** uniquement. Avec un autre antivirus/EDR (Bitdefender…), il le signale comme actif mais **ses détections sont à consulter dans sa propre console**.
 - Pas de **capture mémoire** : si un implant purement en mémoire est suspecté (Cobalt Strike), faire une capture avec l'outil de l'équipe sécu **avant** tout redémarrage.
 
 ## Impact sur nos solutions
